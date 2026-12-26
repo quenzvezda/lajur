@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using Lajur.Api.Telemetry;
 using Microsoft.AspNetCore.Hosting;
@@ -6,6 +7,7 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using OpenTelemetry;
 using OpenTelemetry.Trace;
 
 namespace Lajur.IntegrationTests;
@@ -23,23 +25,28 @@ public sealed class TelemetryTests
     [Fact]
     public async Task Request_span_is_exported_without_identifying_attributes()
     {
-        var exported = new List<Activity>();
+        // Activity listeners are process-wide, so this host also exports requests served by the
+        // factories of test classes running in parallel. A caller-supplied trace ID marks our own.
+        var traceId = ActivityTraceId.CreateRandom();
+        var exported = new ConcurrentQueue<Activity>();
         using var factory = new LajurApiFactory().WithWebHostBuilder(builder =>
         {
-            // Discard port: OTLP export fails fast; spans are asserted through the in-memory exporter.
+            // Discard port: OTLP export fails fast; spans are asserted through QueueExporter.
             builder.UseSetting("Lajur:Telemetry:OtlpEndpoint", "http://127.0.0.1:9");
             builder.ConfigureTestServices(services =>
-                services.ConfigureOpenTelemetryTracerProvider(tracing => tracing.AddInMemoryExporter(exported)));
+                services.ConfigureOpenTelemetryTracerProvider(tracing =>
+                    tracing.AddProcessor(new SimpleActivityExportProcessor(new QueueExporter(exported)))));
         });
         using var client = factory.CreateClient();
         client.DefaultRequestHeaders.UserAgent.ParseAdd("LajurTelemetryTest/1.0");
+        client.DefaultRequestHeaders.Add("traceparent", $"00-{traceId}-{ActivitySpanId.CreateRandom()}-01");
 
         using var health = await client.GetAsync("/health/live");
         using var response = await client.GetAsync("/api/v1/auth/registration?invite=secret-value");
 
-        var span = await WaitForServerSpanAsync(exported, factory.Services);
+        var span = await WaitForServerSpanAsync(exported, traceId, factory.Services);
         Assert.Equal("GET api/v1/auth/registration", span.DisplayName);
-        Assert.DoesNotContain(exported, activity => activity.DisplayName.Contains("health", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(OwnSpans(exported, traceId), activity => activity.DisplayName.Contains("health", StringComparison.OrdinalIgnoreCase));
         Assert.DoesNotContain(span.TagObjects, tag => TelemetryRedactionProcessor.IsRedacted(tag.Key));
         Assert.DoesNotContain(
             span.TagObjects,
@@ -117,20 +124,23 @@ public sealed class TelemetryTests
     public void Health_and_static_paths_are_not_traced(string path, bool excluded) =>
         Assert.Equal(excluded, LajurTelemetry.IsExcludedPath(new PathString(path)));
 
-    private static async Task<Activity> WaitForServerSpanAsync(List<Activity> exported, IServiceProvider services)
+    private static IEnumerable<Activity> OwnSpans(ConcurrentQueue<Activity> exported, ActivityTraceId traceId) =>
+        exported.Where(activity => activity.TraceId == traceId);
+
+    private static async Task<Activity> WaitForServerSpanAsync(
+        ConcurrentQueue<Activity> exported,
+        ActivityTraceId traceId,
+        IServiceProvider services)
     {
         // The server span ends after the response is handed to the client; wait briefly for it.
         var deadline = DateTime.UtcNow.AddSeconds(5);
         while (true)
         {
             services.GetRequiredService<TracerProvider>().ForceFlush();
-            lock (exported)
+            var span = OwnSpans(exported, traceId).FirstOrDefault(activity => activity.Kind == ActivityKind.Server);
+            if (span is not null)
             {
-                var span = exported.FirstOrDefault(activity => activity.Kind == ActivityKind.Server);
-                if (span is not null)
-                {
-                    return span;
-                }
+                return span;
             }
 
             if (DateTime.UtcNow > deadline)
@@ -139,6 +149,23 @@ public sealed class TelemetryTests
             }
 
             await Task.Delay(50);
+        }
+    }
+
+    /// <summary>
+    /// The in-memory exporter appends to a plain collection without a lock readers can share,
+    /// so other hosts' requests could change it while an assertion enumerates it.
+    /// </summary>
+    private sealed class QueueExporter(ConcurrentQueue<Activity> exported) : BaseExporter<Activity>
+    {
+        public override ExportResult Export(in Batch<Activity> batch)
+        {
+            foreach (var activity in batch)
+            {
+                exported.Enqueue(activity);
+            }
+
+            return ExportResult.Success;
         }
     }
 }

@@ -12,6 +12,7 @@ main pushes also publish/deploy the selected components after their checks pass.
 | `apps/android/**`, `tests/smart-scan-eval/**` | Android | Signed APK and GitHub Release |
 | Android publication script/tests | Android | Signed APK and GitHub Release |
 | `services/api/**`, `tests/workbook-fixtures/**` | Backend, container | Backend/web image and VPS deploy |
+| GitOps digest script/tests | Backend, container | Backend/web image and VPS deploy |
 | `global.json`, root Docker/Compose/environment inputs, root .NET build/package config | Backend, container | Backend/web image and VPS deploy |
 | CI workflow/scripts, `.gitattributes`, other unclassified inputs | Both | Both |
 
