@@ -3,11 +3,14 @@
 ## 1. Target environment
 
 - Ubuntu Linux VPS;
-- Docker already available;
+- single-node k3s, managed by Flux from the private repository `quenzvezda/vps-gitops`;
+- Docker, still used by other services on the host;
 - existing domain;
 - existing reverse proxy/Certbot automatic TLS renewal.
 
-Therefore v1 should use Docker rather than a direct systemd-hosted .NET process.
+Production Lajur runs as a container in k3s, namespace `lajur`. It ran in Docker
+Compose until 2026-12-26; that setup is kept for a few days as a
+[way back](BACKEND_RELEASE.md#returning-to-docker).
 
 ## 2. Network shape
 
@@ -18,12 +21,12 @@ Internet
    ▼
 Host Nginx / existing reverse proxy
    │
-   │ http://127.0.0.1:<private-port>
+   │ http://127.0.0.1:30080 (NodePort, loopback only)
    ▼
-Docker: lajur-api
+k3s: Service and Pod lajur, namespace lajur
 ```
 
-The API container port should not be publicly exposed.
+The API port should not be publicly exposed.
 
 HTTP/80 may redirect to HTTPS.
 
@@ -35,14 +38,13 @@ allowed to expire in November 2026 and its Nginx site and certificate were
 removed from the VPS. The `.site` bootstrap templates in `services/api/deploy/`
 are historical.
 
-Actual domain remains deployment configuration. The first ARM64 production
-bootstrap uses the separate configuration under `services/api/deploy/` and
-loopback port `18080`; see [the VPS runbook](VPS_BOOTSTRAP.md) for deployment
-state, TLS, maintenance, and rollback.
+Actual domain remains deployment configuration. The Docker setup used the
+configuration under `services/api/deploy/` and loopback port `18080`; see
+[the VPS runbook](VPS_BOOTSTRAP.md) for that setup, Nginx and TLS.
 
-## 3. Docker persistence
+## 3. Persistence
 
-Mount host directories:
+The Pod mounts these host directories, the same ones the Docker container used:
 
 ```text
 /srv/lajur/data
@@ -53,6 +55,11 @@ Mount host directories:
 /srv/lajur/staging
 ```
 
+Two instances must never use `/srv/lajur` at the same time: SQLite and the workbooks
+are written directly to disk. The Deployment therefore has at most one replica and
+stops the old Pod before starting the new one, and the Docker container must stay
+stopped while k3s runs Lajur.
+
 Container replacement must not remove data/session keys. Every mounted directory except
 `templates` must be writable by the container user (`APP_UID`, 1654 in the .NET images);
 `/health/ready` fails when one is not.
@@ -61,8 +68,8 @@ Container replacement must not remove data/session keys. Every mounted directory
 
 The API trusts `X-Forwarded-For`/`X-Forwarded-Proto` only from loopback and from the networks in
 `Lajur:ReverseProxy:TrustedNetworks`. The development compose uses
-`LAJUR_TRUSTED_PROXY_NETWORK`; production uses `LAJUR_TRUSTED_PROXY_CIDR`, set to
-the dedicated Docker network gateway `/32` rather than a broad bridge range.
+`LAJUR_TRUSTED_PROXY_NETWORK`. In production the chart sets it to `10.42.0.1/32`, the
+address NodePort traffic from the host arrives from, rather than the whole Pod range.
 This gives per-client login rate limits instead of one shared limit for everyone behind the proxy,
 and the `https` scheme the browser cookie (`__Host-`, `Secure`) requires.
 
@@ -70,7 +77,7 @@ Minimal host Nginx location (TLS/Certbot config stays as already managed on the 
 
 ```nginx
 location / {
-    proxy_pass http://127.0.0.1:18080;
+    proxy_pass http://127.0.0.1:30080;
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-For $remote_addr;
     proxy_set_header X-Forwarded-Proto $scheme;
@@ -100,14 +107,13 @@ integration/workbook tests
   ↓
 docker build
   ↓
-push image to registry (e.g. GHCR)
+push image to registry (GHCR)
   ↓
-SSH deployment step
+record its digest on branch deploy/production
   ↓
-docker compose pull
-docker compose up -d
+Flux on the VPS pulls the branch
   ↓
-health check
+snapshot → new Pod → readiness (automatic rollback on failure)
 ```
 
 Android CI can be separate:
@@ -120,28 +126,25 @@ The current CI builds a verified signed APK after checks pass on `main`.
 Successful main builds are automatically published to public GitHub Releases.
 The Android app checks these releases and supports verified download/install
 from Login and Settings. See [Android release operations](ANDROID_RELEASE.md).
-Native ARM64 registry publication and restricted VPS deployment now have
+Native ARM64 registry publication and recording the production digest have
 dedicated CI jobs; see [backend release operations](BACKEND_RELEASE.md).
 
 Do not require emulator UI E2E for ordinary deployment.
 
-### 4a. GitOps trial on k3s
+### 4a. GitOps deployment on k3s
 
-Production still runs in Docker and is deployed by `deploy-backend` over SSH.
-Alongside it, a trial copy runs in k3s (namespace `lajur-trial`) and is updated by
-pull rather than push:
+Deployment is pull-based: CI has no access to the VPS or to `vps-gitops`.
 
 ```text
 publish-backend (image digest)
-  ├─ deploy-backend       → SSH gate → Docker production
-  └─ update-gitops-trial  → commit to branch deploy/k3s-trial in this repository
-                              → Flux on the VPS pulls it → k3s trial
+  └─ deploy-production → commit to branch deploy/production in this repository
+                           → Flux on the VPS pulls it → k3s namespace lajur
 ```
 
-The orphan branch `deploy/k3s-trial` holds only `image.yaml`, a ConfigMap with the
-image `digest`, its source `revision` and the CI `run` number. `update-gitops-trial`
+The orphan branch `deploy/production` holds only `image.yaml`, a ConfigMap with the
+image `digest`, its source `revision` and the CI `run` number. `deploy-production`
 runs `.github/scripts/update_gitops_digest.py`, which changes only those three values
-and fails if the file has another shape. The run-order rules match the production gate:
+and fails if the file has another shape:
 
 - a run older than the recorded one is rejected;
 - the recorded run with the same image makes no commit; with another image it fails.
@@ -150,24 +153,21 @@ When a push is rejected, the script fetches the new tip and applies these rules 
 at most five attempts in total. It never force-pushes, and fails if the branch is
 missing instead of recreating it.
 
-No job depends on it, so its failure marks the CI run red without blocking the
-production deploy. A successful job means the commit was pushed, not that the trial
-is healthy: check Flux for that. The chart in the private repository
-`quenzvezda/vps-gitops` takes a snapshot before a version change and returns to the
-previous version when the new one is not ready; this does not restore data.
+**A green CI run means the digest was recorded, not that the Pod is healthy.** Check the
+result in Discord or on the VPS, and see
+[backend release operations](BACKEND_RELEASE.md) for snapshots, rollback and holding a
+version.
 
-To hold or roll back a version, set `image:` to a full
-`ghcr.io/quenzvezda/lajur-api@sha256:…` reference in
-`apps/lajur-trial/helmrelease.yaml` in `vps-gitops`. Digests from CI are ignored until
-it is cleared. Re-running an old CI run is not a rollback: it is rejected as stale.
+CI stores no credential for this path. The job uses its short-lived `GITHUB_TOKEN` with
+`contents: write`. That permission covers this whole repository, so the job must contain
+only checkout and the script. In the cluster, Flux applies the branch with an account that
+can only get and patch that one ConfigMap, and the chart fixes the image repository and
+rejects anything but `sha256:<64 hex>`. Anyone who can write the branch can therefore run
+any published `lajur-api` image in production, with access to production data, but cannot
+change other cluster objects. The branch has no protection rule.
 
-CI stores no credential for this path and has no access to `vps-gitops`. The job uses
-its short-lived `GITHUB_TOKEN` with `contents: write`. That permission covers this whole
-repository, so the job must contain only checkout and the script. In the cluster, Flux
-applies the branch with an account that can only get and patch that one ConfigMap, and
-the chart fixes the image repository and rejects anything but `sha256:<64 hex>`. The
-worst case is therefore another `lajur-api` image running in the trial, with access to
-the trial's data.
+The trial in namespace `lajur-trial` reads branch `deploy/k3s-trial`, which CI no longer
+updates. It stays on the last digest recorded there.
 
 ## 5. Deployment safety
 
@@ -192,9 +192,9 @@ Do not commit:
 
 ## 7. Logs
 
-Prefer structured stdout logs and Docker log rotation.
+Prefer structured stdout logs and container log rotation.
 
-Suggested Docker logging bounds:
+Suggested logging bounds:
 
 - max size around 10 MB/file;
 - a small retained file count such as 5.
@@ -205,13 +205,11 @@ Financial payloads should not be logged at info level.
 
 ## 8. Health checks
 
-CI/deploy should verify:
+CI checks both endpoints on the image before publishing it. In k3s the chart's probes use
+`/health/live` (startup and liveness) and `/health/ready` (readiness).
 
-- container up;
-- `/health/live`;
-- `/health/ready`.
-
-A rollback mechanism should be available by redeploying the prior image tag. Data directories remain version-independent.
+A version that does not become ready is rolled back automatically to the previous image.
+Data directories remain version-independent.
 
 ## 9. Development environments
 
@@ -220,6 +218,9 @@ Use sanitized workbook fixtures in repository tests.
 Do not use the owner's real financial workbook as a committed test fixture.
 
 ## 10. Agent-assisted first bootstrap and routine releases
+
+This section records the reasoning for the original Docker deployment. Routine releases
+now follow section 4a and need no deploy identity on the VPS.
 
 The recommended first deployment is a supervised, one-time bootstrap. The agent
 prepares a reviewable host configuration and executes it through temporary SSH

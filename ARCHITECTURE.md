@@ -140,4 +140,4 @@ See `docs/architecture/EXCEL_CONTRACT.md`.
 - Networking: a conventional HTTP client with explicit DTOs and timeouts; Retrofit/OkHttp is an acceptable default.
 - Backend: .NET 10 LTS, ASP.NET Core, SQLite for auth infrastructure.
 - XLSM: `DocumentFormat.OpenXml`/Open Packaging manipulation. No Microsoft Excel COM/Interop; server must run on Linux.
-- Deployment: Docker, existing Nginx/Certbot or equivalent reverse proxy.
+- Deployment: container image on k3s, deployed by Flux; existing Nginx/Certbot or equivalent reverse proxy.

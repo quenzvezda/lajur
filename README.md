@@ -115,7 +115,7 @@ See the [architecture overview](ARCHITECTURE.md),
 | Financial storage | Per-account, per-year macro-enabled Excel workbooks |
 | Auth storage | SQLite |
 | Workbook adapter | Open XML package manipulation |
-| Hosting and delivery | Docker, Linux VPS, HTTPS reverse proxy, GitHub Actions |
+| Hosting and delivery | Docker image, k3s and Flux on a Linux VPS, HTTPS reverse proxy, GitHub Actions |
 
 ## Run locally
 

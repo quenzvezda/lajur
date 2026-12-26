@@ -19,7 +19,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  # Do not interrupt a main deployment while it snapshots/replaces the API.
+  # Do not interrupt a main run between publishing and recording a release.
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
@@ -188,47 +188,20 @@ jobs:
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
 
-  deploy-backend:
-    name: Deploy production backend
+  # Flux on the VPS deploys what this job records. Success here does not mean the new
+  # version is healthy; see docs/operations/BACKEND_RELEASE.md.
+  deploy-production:
+    name: Record production digest for Flux
     needs: publish-backend
     if: github.repository == 'quenzvezda/lajur' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
-    environment: backend-production
-    timeout-minutes: 20
-    permissions:
-      contents: read
-      packages: read
-    concurrency:
-      group: backend-production
-      cancel-in-progress: false
-    steps:
-      - name: Check out deployment client
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-
-      - name: Deploy exact verified digest
-        env:
-          DEPLOY_HOST: ${{ vars.BACKEND_SSH_HOST }}
-          DEPLOY_KNOWN_HOSTS: ${{ vars.BACKEND_SSH_KNOWN_HOSTS }}
-          DEPLOY_SSH_KEY: ${{ secrets.BACKEND_SSH_PRIVATE_KEY }}
-          DEPLOY_DIGEST: ${{ needs.publish-backend.outputs.digest }}
-          REGISTRY_TOKEN: ${{ github.token }}
-        run: python3 services/api/deploy/ssh-deploy.py
-
-  update-gitops-trial:
-    name: Update k3s trial digest
-    # Independent of deploy-backend: nothing may list this job in `needs`.
-    needs: publish-backend
-    if: github.repository == 'quenzvezda/lajur' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-    runs-on: ubuntu-latest
-    # Main runs are serialized, so a stuck job here would delay the next deployment.
+    # Main runs are serialized, so a stuck job here would delay the next release.
     timeout-minutes: 5
     # This token can write the whole repository: keep this job to checkout and the script.
     permissions:
       contents: write
     concurrency:
-      group: gitops-trial
+      group: backend-production
       cancel-in-progress: false
     steps:
       - name: Check out update script
@@ -237,16 +210,16 @@ jobs:
           persist-credentials: false
 
       # The job token stays configured here for the push; the post-job step removes it.
-      - name: Check out trial image branch
+      - name: Check out production image branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: refs/heads/deploy/k3s-trial
-          path: k3s-trial
+          ref: refs/heads/deploy/production
+          path: production-image
 
       - name: Record exact verified digest
         env:
           IMAGE_DIGEST: ${{ needs.publish-backend.outputs.digest }}
-        run: python3 .github/scripts/update_gitops_digest.py k3s-trial
+        run: python3 .github/scripts/update_gitops_digest.py production-image
 
   android-release:
     name: Signed Android APK
