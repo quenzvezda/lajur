@@ -1,4 +1,4 @@
-"""Record a published backend digest on the branch that Flux reads for the k3s trial."""
+"""Record a published backend digest on the branch that Flux deploys to production."""
 import os
 from pathlib import Path
 import re
@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 
-BRANCH = "refs/heads/deploy/k3s-trial"
+BRANCH = "refs/heads/deploy/production"
 MANIFEST = "image.yaml"
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 REVISION = re.compile(r"[0-9a-f]{40}")
@@ -20,7 +20,7 @@ ATTEMPTS = 5
 
 
 def set_image(text, digest, revision, run):
-    """Return the manifest naming this image, applying the production gate's run-order rules."""
+    """Return the manifest naming this image, rejecting stale and conflicting CI runs."""
     for name, pattern, value in (("digest", DIGEST, digest), ("revision", REVISION, revision), ("run", RUN, run)):
         if not pattern.fullmatch(value):
             raise ValueError(f"Invalid image {name}")
@@ -61,7 +61,7 @@ def publish(root, digest, revision, run):
             return False
         manifest.write_bytes(updated.encode("utf-8"))
         git(root, *AUTHOR, "commit", "--quiet", "--only",
-            "-m", f"Update Lajur trial to {revision[:7]}",
+            "-m", f"Deploy Lajur {revision[:7]} to production",
             "-m", f"Source: https://github.com/quenzvezda/lajur/commit/{revision}\nCI run: {run}",
             "--", MANIFEST)
         try:
@@ -69,12 +69,12 @@ def publish(root, digest, revision, run):
             return True
         except subprocess.CalledProcessError as error:
             rejected = tip, error
-    raise ValueError(f"The trial branch kept moving; gave up after {ATTEMPTS} attempts")
+    raise ValueError(f"The production branch kept moving; gave up after {ATTEMPTS} attempts")
 
 
 def main():
     if len(sys.argv) != 2:
-        raise ValueError("Usage: update_gitops_digest.py <trial branch checkout>")
+        raise ValueError("Usage: update_gitops_digest.py <production branch checkout>")
     digest, revision, run = (os.environ[name] for name in ("IMAGE_DIGEST", "GITHUB_SHA", "GITHUB_RUN_NUMBER"))
     try:
         changed = publish(sys.argv[1], digest, revision, run)
@@ -82,8 +82,8 @@ def main():
         sys.exit(f"::error::{error}")
     except subprocess.CalledProcessError as error:
         print(error.stderr, file=sys.stderr)
-        sys.exit("::error::A git command failed in the trial branch checkout")
-    print(f"Recorded {digest} from run {run}." if changed else "The trial branch already records this image; no commit.")
+        sys.exit("::error::A git command failed in the production branch checkout")
+    print(f"Recorded {digest} from run {run}." if changed else "The production branch already records this image; no commit.")
 
 
 if __name__ == "__main__":

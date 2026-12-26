@@ -19,7 +19,7 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: lajur-image
-  namespace: lajur-trial
+  namespace: lajur
 data:
   digest: {digest}
   revision: "{revision}"
@@ -33,8 +33,8 @@ class SetImageTests(unittest.TestCase):
                          manifest(NEW, NEW_REVISION, "32"))
 
     def test_metadata_outside_data_is_preserved(self):
-        extra = "  namespace: lajur-trial\n  labels:\n    example: kept # and this\n"
-        text = manifest().replace("  namespace: lajur-trial\n", extra)
+        extra = "  namespace: lajur\n  labels:\n    example: kept # and this\n"
+        text = manifest().replace("  namespace: lajur\n", extra)
         self.assertIn(extra, updater.set_image(text, NEW, NEW_REVISION, "32"))
 
     def test_same_run_and_image_is_unchanged(self):
@@ -96,11 +96,11 @@ class PublishTests(unittest.TestCase):
         updater.git(self.other, "config", "core.autocrlf", "false")
         updater.git(self.other, "remote", "add", "origin", str(self.remote))
         self.push_other("README.md", "source\n", "refs/heads/main")
-        updater.git(self.other, "switch", "--quiet", "--orphan", "trial")
+        updater.git(self.other, "switch", "--quiet", "--orphan", "production")
         self.push_other(updater.MANIFEST, manifest())
         self.main = self.remote_git("rev-parse", "main")
         self.checkout = self.root / "checkout"
-        subprocess.run(["git", "clone", "--quiet", "-c", "core.autocrlf=false", "--branch", "deploy/k3s-trial",
+        subprocess.run(["git", "clone", "--quiet", "-c", "core.autocrlf=false", "--branch", "deploy/production",
                         str(self.remote), str(self.checkout)], check=True, capture_output=True)
 
     def tearDown(self):
@@ -141,7 +141,7 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(self.commits(), 2)
         self.assertEqual(self.recorded(), manifest(NEW, NEW_REVISION, "32"))
         message = self.remote_git("log", "-1", "--format=%B", updater.BRANCH)
-        self.assertTrue(message.startswith("Update Lajur trial to 1234567\n"))
+        self.assertTrue(message.startswith("Deploy Lajur 1234567 to production\n"))
         self.assertIn(NEW_REVISION, message)
         self.assertIn("CI run: 32", message)
 

@@ -1,5 +1,12 @@
 # First VPS deployment
 
+> Since 2026-12-26 production runs in k3s and is deployed by Flux; see
+> [backend release operations](BACKEND_RELEASE.md). This page records the original Docker
+> setup, which is kept for a few days as a
+> [way back](BACKEND_RELEASE.md#returning-to-docker). Nginx, TLS and `/srv/lajur` are still
+> in use, but Nginx now forwards Lajur to `127.0.0.1:30080` instead of `18080`. Do not run
+> the Compose commands below while k3s runs Lajur: both would write the same data.
+
 ## Scope
 
 The owner authorized first deployment on 2026-10-11. Production runs on Ubuntu
@@ -9,7 +16,7 @@ its contents are not read, copied, converted, or placed in GitHub secrets.
 
 The first image is built natively from verified source commit
 `6bf3824d67e048dc0f137179ebab0670aced0507`, with OCI revision/source labels.
-Registry publication and restricted routine CI deployment are described in
+Registry publication and routine deployment are described in
 [backend release operations](BACKEND_RELEASE.md).
 
 ## Host configuration
@@ -100,7 +107,7 @@ Do not put passwords in shell arguments or logs. No local ledger migration is
 part of account creation. An external CSRF-protected browser login succeeded
 and issued the expected HTTPS-only session cookie; no workbook was changed.
 
-For later deployments, retain the previous exact image ID, back up persistent
+For later deployments of this Docker setup, retain the previous exact image ID, back up persistent
 data using [the recovery runbook](BACKUP_RECOVERY.md), validate a newly built
 image's source/architecture, update only `LAJUR_IMAGE`, and run Compose `up -d
 --wait`. If health fails, restore the previous image ID and rerun Compose.

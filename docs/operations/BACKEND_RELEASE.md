@@ -9,16 +9,29 @@ with `target: backend` or `all`:
 2. A GitHub-hosted `ubuntu-24.04-arm` runner builds the production ARM64 image.
 3. The same image passes the synthetic container import/auth/readiness smoke.
 4. A job with `packages: write` publishes `ghcr.io/quenzvezda/lajur-api:sha-<commit>`.
-5. A separate `backend-production` job, with only `packages: read`, deploys the
-   immutable registry digest through a restricted SSH key.
-6. The VPS checks source/revision labels, ARM64 architecture and UID 1654, creates
-   a consistent local snapshot, updates only the API image and verifies HTTPS
-   liveness/readiness. Failed deployment restores the prior image configuration.
+5. The `deploy-production` job, with only `contents: write`, records the immutable
+   digest, commit and run number on branch `deploy/production`.
+6. Flux on the VPS reads that branch every minute. The Helm chart in the private
+   repository `quenzvezda/vps-gitops` stops the old Pod, takes a snapshot, starts the new
+   image and waits for readiness. A version that is not ready is rolled back.
 
-PRs and other branches cannot publish/deploy. The GitHub environment allows only
-the `main` branch. Main workflow runs are not automatically cancelled mid-deploy;
-the production job also has a non-cancelling concurrency group. The gate serializes
-host operations and rejects stale run numbers or conflicting retries.
+**A green CI run means the digest was recorded. It does not mean the new version is
+running or healthy**, because CI finishes before Flux deploys. Flux sends each result to
+Discord: deployed, failed or rolled back. To check on the VPS:
+
+```bash
+sudo flux get all -A
+sudo k3s kubectl -n lajur get pods -o custom-columns=NAME:.metadata.name,READY:.status.containerStatuses[0].ready,IMAGE:.spec.containers[0].image
+```
+
+The Pod must be ready and its image digest must match `image.yaml` on `deploy/production`.
+A healthy public endpoint alone is not proof of a new version: after a rollback the
+previous version answers.
+
+PRs and other branches cannot publish/deploy. Main workflow runs are not automatically
+cancelled; the production job also has a non-cancelling concurrency group. The job rejects
+stale run numbers and conflicting retries; see [Deployment §4a](DEPLOYMENT.md#4a-gitops-deployment-on-k3s)
+for these rules and for what write access to the branch allows.
 
 Android-only and ordinary documentation changes skip backend tests, image builds,
 publication and deployment. Web Razor Pages and static assets are part of the API
@@ -27,7 +40,74 @@ continues independently after its own checks. See [CI component selection](CI.md
 for path rules, manual dispatch and required checks.
 Backend deployment does not rebuild or replace workbook templates.
 
-## Credentials and host setup
+## Snapshot, downtime and rollback
+
+The old Pod stops before the new one starts, so each version change has a brief
+maintenance window. Android offline entry remains available and sync can retry.
+
+Before a different image starts, `data`, `auth`, `keys`, `templates` and protected
+`backups` are archived to `/srv/lajur/snapshots`, outside the application's mounts. The ten
+latest archives are kept. If the snapshot fails, the new version does not start. Protected
+workbook mutation backups are not pruned by this retention.
+
+If the new version is not ready, Helm restores the previous image, normally within 60–90
+seconds. **This does not restore data**, because that could discard transactions. Restoring
+a snapshot is an explicit operator decision. The failed digest stays recorded on
+`deploy/production` and is not retried by itself; publish a fix through `main`.
+
+These snapshots protect against local deployment failures, not total VPS loss. The daily
+off-host backup at 21:00 UTC is separate and unchanged; see
+[backup and recovery](BACKUP_RECOVERY.md).
+
+## Holding or rolling back a version
+
+Do not re-run an old CI run: it is rejected as stale. Do not edit the Deployment with
+`kubectl` either, because Flux reverts it. Instead:
+
+1. Choose the digest from the history of `deploy/production`.
+2. In `vps-gitops`, set `image:` under `spec.values` in `apps/lajur/helmrelease.yaml` and
+   commit to `main`:
+
+   ```yaml
+   values:
+     image: ghcr.io/quenzvezda/lajur-api@sha256:<64 hex>
+   ```
+
+3. Check the result in Discord or with `sudo flux get all -A`.
+
+While `image:` is set, CI keeps recording digests but production ignores them. Removing it
+deploys the latest recorded digest. Going back to an older version keeps the current data,
+so check first that the older version can read it.
+
+## Credentials
+
+CI needs no SSH key or stored secret to deploy: `deploy-production` uses its job's
+short-lived `GITHUB_TOKEN`. k3s pulls the image anonymously, so the GHCR package must stay
+public. No owner key, template, ledger or receipt enters Actions or the image.
+
+GitHub environment `backend-production` and its SSH key and variables are no longer used by
+CI. They are removed together with the rest of the Docker setup.
+
+## Returning to Docker
+
+For a few days after the move, the stopped container, `/etc/lajur` and the files in
+`services/api/deploy/` are kept as a way back. The SSH deploy gate is disabled on the VPS.
+
+Both setups use `/srv/lajur`, so stop one completely before starting the other:
+
+1. Suspend HelmRelease `lajur` in namespace `lajur`, scale its Deployment to zero and wait
+   until the Pod is gone. Without the suspend, Flux starts it again.
+2. Start the Docker container and wait for readiness on `127.0.0.1:18080`.
+3. Point the Lajur Nginx site back to port `18080`, then run `nginx -t` and reload.
+
+The container runs the image from before the move, with the current data. New releases do
+not reach it, because CI only records digests for Flux.
+
+## Previous SSH deployment
+
+This describes the gate that deployed to Docker before Flux. CI no longer uses it, and it
+is kept only while the way back exists. `backup-lajur.py` and `verify_lajur_backup.py` in the
+same folder remain in use for the daily backup.
 
 GitHub environment `backend-production` contains:
 
@@ -62,43 +142,17 @@ GitHub runner and is removed after use. Registry authentication uses this job's
 short-lived `GITHUB_TOKEN`, sent through encrypted SSH stdin; passwords/tokens
 are never shell arguments or printed. The root gate uses a temporary root-only
 Docker auth directory for the pull and removes it before stopping the service.
-The GHCR package may remain private; neither a host PAT nor public visibility is
-required. No owner PPK, template, ledger or receipt enters Actions or the image.
 
-Gate changes require a deliberate operator install; ordinary CI cannot replace
+Gate changes require a deliberate operator install; ordinary CI could not replace
 the root-owned gate, Nginx, Compose file, host configuration, or other services.
-Disable deployments by removing the authorized key or GitHub environment secret.
-Rotate only the dedicated CI key; preserve the owner's administrative access.
 
-## Snapshot, downtime and rollback
-
-Pull/identity validation happen while the current API runs. During the final
-replacement, stop the API, snapshot `data`, `auth`, `keys`, `templates`, and
-protected `backups`, then start the new image. There is a brief maintenance
-window; Android offline entry remains available and sync can retry.
-
-Snapshots are root-only archives under `/srv/lajur/deploy-backups`, outside the
-container's mounts. Keep the five latest completed deployment snapshots.
-Protected workbook mutation backups are not pruned by this retention rule.
-Snapshot failure restarts the old API without applying the candidate image.
-
-The current deployment record is `/etc/lajur/deployment.json`, including the
-previous image and snapshot path. On readiness or HTTPS failure, the gate
-restores the prior environment/image and checks Compose readiness. It does not
-automatically restore financial data, because that could discard transactions.
-If rollback itself fails, the job fails and an operator must investigate.
-Retain old images; CI does not prune images on this shared host.
-
-For manual rollback, inspect the root-owned deployment record, back up data,
-replace only `LAJUR_IMAGE` in `/etc/lajur/production.env` with the previous image,
-and run Compose `up -d --wait` as described in [the VPS runbook](VPS_BOOTSTRAP.md).
-The next normal CI run can deploy a newer run number. Resetting deployment
-history or restoring finance data requires an explicit operator decision.
-
-These snapshots protect against local deployment failures, not total VPS loss.
-An off-host encrypted backup and restore exercise remain separate work.
+The gate stored its snapshots under `/srv/lajur/deploy-backups`, keeping the five latest,
+and its record, including the previous image, in `/etc/lajur/deployment.json`.
 
 ## Validation
+
+`python -m unittest discover -s .github/scripts` tests the digest update, including stale
+and conflicting runs, lost races and real pushes to a local bare repository.
 
 `python services/api/deploy/test_deploy_gate.py` tests rejected commands/input,
 stale/conflicting deploys, image identity, credential cleanup, pull failure,
@@ -108,7 +162,7 @@ key authenticates but cannot execute arbitrary `id`, and that a real digest
 deploy retains owner login and service readiness. No deliberate broken image is
 deployed to production to test rollback.
 
-First production acceptance passed on 2026-10-11 in
+First production acceptance of the SSH deployment passed on 2026-10-11 in
 [CI run 38106909234](https://github.com/quenzvezda/lajur/actions/runs/38106909234):
 source `d1957ac68123c7bed49970230c12afbe4fc2a1d1`, run number `8`, image digest
 `sha256:b0e061a162d619c4fccf2eb596d5ed48ecc823ac02ebf10ab0e7aec183881835`.

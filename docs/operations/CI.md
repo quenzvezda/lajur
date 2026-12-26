@@ -11,9 +11,9 @@ main pushes also publish/deploy the selected components after their checks pass.
 | Markdown, `docs/**`, agent tooling | None | None |
 | `apps/android/**`, `tests/smart-scan-eval/**` | Android | Signed APK and GitHub Release |
 | Android publication script/tests | Android | Signed APK and GitHub Release |
-| `services/api/**`, `tests/workbook-fixtures/**` | Backend, container | Backend/web image and VPS deploy |
-| GitOps digest script/tests | Backend, container | Backend/web image and VPS deploy |
-| `global.json`, root Docker/Compose/environment inputs, root .NET build/package config | Backend, container | Backend/web image and VPS deploy |
+| `services/api/**`, `tests/workbook-fixtures/**` | Backend, container | Backend/web image and production digest |
+| GitOps digest script/tests | Backend, container | Backend/web image and production digest |
+| `global.json`, root Docker/Compose/environment inputs, root .NET build/package config | Backend, container | Backend/web image and production digest |
 | CI workflow/scripts, `.gitattributes`, other unclassified inputs | Both | Both |
 
 Markdown files under application directories are also documentation-only.
@@ -29,9 +29,11 @@ API changes do not create a new APK. If a change requires client/server contract
 changes, include both implementations in the change; a specification Markdown
 edit alone does not select either build.
 
-A published backend image is also recorded on branch `deploy/k3s-trial` for the
-[k3s trial](DEPLOYMENT.md#4a-gitops-trial-on-k3s). That branch contains no workflow, and
-pushes made with `GITHUB_TOKEN` do not start one, so recording a digest never runs CI.
+A published backend image is recorded on branch `deploy/production`, which
+[Flux deploys](DEPLOYMENT.md#4a-gitops-deployment-on-k3s). That branch contains no workflow,
+and pushes made with `GITHUB_TOKEN` do not start one, so recording a digest never runs CI.
+A successful `deploy-production` job means the digest was recorded; check Discord or
+`sudo flux get all -A` on the VPS for the deployment result.
 
 ## Change ranges
 
@@ -58,7 +60,7 @@ Android keeps `versionCode = 100000 + github.run_number` and
 `versionName = 1.0.<run_number>`. A skipped Android pipeline does not create an APK,
 tag, release or update manifest. Future Android release numbers can have gaps.
 Do not replace/reset the workflow's run-number sequence without planning larger
-Android version codes and accounting for the VPS stale-deployment guard.
+Android version codes and accounting for the run number recorded on `deploy/production`.
 
 ## Required checks
 
