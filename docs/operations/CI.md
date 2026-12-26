@@ -29,6 +29,10 @@ API changes do not create a new APK. If a change requires client/server contract
 changes, include both implementations in the change; a specification Markdown
 edit alone does not select either build.
 
+A published backend image is also recorded on branch `deploy/k3s-trial` for the
+[k3s trial](DEPLOYMENT.md#4a-gitops-trial-on-k3s). That branch contains no workflow, and
+pushes made with `GITHUB_TOKEN` do not start one, so recording a digest never runs CI.
+
 ## Change ranges
 
 Push detection compares the event's `before` and `after` commits, covering every

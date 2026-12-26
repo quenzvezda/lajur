@@ -222,45 +222,31 @@ jobs:
     needs: publish-backend
     if: github.repository == 'quenzvezda/lajur' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
-    environment: gitops-trial
     # Main runs are serialized, so a stuck job here would delay the next deployment.
     timeout-minutes: 5
+    # This token can write the whole repository: keep this job to checkout and the script.
     permissions:
-      contents: read
+      contents: write
     concurrency:
       group: gitops-trial
       cancel-in-progress: false
     steps:
-      - name: Require the GitOps deploy key
-        env:
-          HAS_DEPLOY_KEY: ${{ secrets.GITOPS_SSH_PRIVATE_KEY != '' }}
-        run: |
-          if [ "$HAS_DEPLOY_KEY" != true ]; then
-            echo '::error::Missing GITOPS_SSH_PRIVATE_KEY in environment gitops-trial'
-            exit 1
-          fi
-
       - name: Check out update script
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
-      # The key stays configured for the push below; the post-job step removes it.
-      - name: Check out GitOps repository
+      # The job token stays configured here for the push; the post-job step removes it.
+      - name: Check out trial image branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          repository: quenzvezda/vps-gitops
-          ref: main
-          path: vps-gitops
-          ssh-key: ${{ secrets.GITOPS_SSH_PRIVATE_KEY }}
-          ssh-strict: true
-          # Published at https://api.github.com/meta
-          ssh-known-hosts: github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
+          ref: refs/heads/deploy/k3s-trial
+          path: k3s-trial
 
-      - name: Commit exact verified digest
+      - name: Record exact verified digest
         env:
           IMAGE_DIGEST: ${{ needs.publish-backend.outputs.digest }}
-        run: python3 .github/scripts/update_gitops_digest.py vps-gitops
+        run: python3 .github/scripts/update_gitops_digest.py k3s-trial
 
   android-release:
     name: Signed Android APK
