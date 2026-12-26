@@ -134,33 +134,40 @@ pull rather than push:
 ```text
 publish-backend (image digest)
   ├─ deploy-backend       → SSH gate → Docker production
-  └─ update-gitops-trial  → commit to quenzvezda/vps-gitops
+  └─ update-gitops-trial  → commit to branch deploy/k3s-trial in this repository
                               → Flux on the VPS pulls it → k3s trial
 ```
 
-`update-gitops-trial` runs `.github/scripts/update_gitops_digest.py`, which changes
-only the `ghcr.io/quenzvezda/lajur-api` digest in `apps/lajur-trial/kustomization.yaml`
-and the comment naming its source commit. It makes no commit when the digest is
-already current. If another commit reaches the branch first, it reapplies the edit
-to the new tip, at most five attempts in total.
+The orphan branch `deploy/k3s-trial` holds only `image.yaml`, a ConfigMap with the
+image `digest`, its source `revision` and the CI `run` number. `update-gitops-trial`
+runs `.github/scripts/update_gitops_digest.py`, which changes only those three values
+and fails if the file has another shape. The run-order rules match the production gate:
+
+- a run older than the recorded one is rejected;
+- the recorded run with the same image makes no commit; with another image it fails.
+
+When a push is rejected, the script fetches the new tip and applies these rules again,
+at most five attempts in total. It never force-pushes, and fails if the branch is
+missing instead of recreating it.
 
 No job depends on it, so its failure marks the CI run red without blocking the
 production deploy. A successful job means the commit was pushed, not that the trial
-is healthy: check Flux for that. Flux does not roll back; revert the commit in
-`vps-gitops`. The trial has none of the snapshot or automatic rollback behavior of
-the production gate, and re-running an old CI run writes that run's older digest.
+is healthy: check Flux for that. The chart in the private repository
+`quenzvezda/vps-gitops` takes a snapshot before a version change and returns to the
+previous version when the new one is not ready; this does not restore data.
 
-| GitHub environment `gitops-trial` | Kind | Purpose |
-| --- | --- | --- |
-| `GITOPS_SSH_PRIVATE_KEY` | Secret | Private half of a write deploy key registered only on `quenzvezda/vps-gitops` |
+To hold or roll back a version, set `image:` to a full
+`ghcr.io/quenzvezda/lajur-api@sha256:…` reference in
+`apps/lajur-trial/helmrelease.yaml` in `vps-gitops`. Digests from CI are ignored until
+it is cleared. Re-running an old CI run is not a rollback: it is rejected as stale.
 
-Restrict the environment to the `main` branch and create it before this job first
-runs: GitHub otherwise creates a missing environment without restrictions. The
-GitHub host key is pinned in the workflow. This key is separate from Flux's
-read-only key, but it is still powerful: a deploy key cannot be limited to one path,
-and Flux applies that repository with `cluster-admin`. Anyone holding it can
-therefore control the cluster and, through privileged workloads, the VPS. To revoke
-it, delete the deploy key from `vps-gitops`.
+CI stores no credential for this path and has no access to `vps-gitops`. The job uses
+its short-lived `GITHUB_TOKEN` with `contents: write`. That permission covers this whole
+repository, so the job must contain only checkout and the script. In the cluster, Flux
+applies the branch with an account that can only get and patch that one ConfigMap, and
+the chart fixes the image repository and rejects anything but `sha256:<64 hex>`. The
+worst case is therefore another `lajur-api` image running in the trial, with access to
+the trial's data.
 
 ## 5. Deployment safety
 
