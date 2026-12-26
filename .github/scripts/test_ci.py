@@ -36,7 +36,9 @@ class PathSelectionTests(unittest.TestCase):
                      "tests/workbook-fixtures/LajurWorkbookFixture.xlsm",
                      "global.json", ".dockerignore", "docker-compose.yml",
                      ".env.example", "Directory.Build.props", "Directory.Packages.props",
-                     "NuGet.Config"]:
+                     "NuGet.Config",
+                     ".github/scripts/update_gitops_digest.py",
+                     ".github/scripts/test_update_gitops_digest.py"]:
             with self.subTest(path=path):
                 self.assertEqual(ci.affected_components([path]), {"backend"})
 

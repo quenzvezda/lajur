@@ -27,6 +27,8 @@ def affected_components(paths):
             affected.add("backend")
         elif path in {".github/scripts/publish-android-release.py", ".github/scripts/test_publish_android_release.py"}:
             affected.add("android")
+        elif path in {".github/scripts/update_gitops_digest.py", ".github/scripts/test_update_gitops_digest.py"}:
+            affected.add("backend")
         else:
             # Workflow/shared build changes and unknown inputs fail safe to both.
             affected.update(COMPONENTS)

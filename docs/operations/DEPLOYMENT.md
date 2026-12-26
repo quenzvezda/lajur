@@ -125,6 +125,43 @@ dedicated CI jobs; see [backend release operations](BACKEND_RELEASE.md).
 
 Do not require emulator UI E2E for ordinary deployment.
 
+### 4a. GitOps trial on k3s
+
+Production still runs in Docker and is deployed by `deploy-backend` over SSH.
+Alongside it, a trial copy runs in k3s (namespace `lajur-trial`) and is updated by
+pull rather than push:
+
+```text
+publish-backend (image digest)
+  ├─ deploy-backend       → SSH gate → Docker production
+  └─ update-gitops-trial  → commit to quenzvezda/vps-gitops
+                              → Flux on the VPS pulls it → k3s trial
+```
+
+`update-gitops-trial` runs `.github/scripts/update_gitops_digest.py`, which changes
+only the `ghcr.io/quenzvezda/lajur-api` digest in `apps/lajur-trial/kustomization.yaml`
+and the comment naming its source commit. It makes no commit when the digest is
+already current. If another commit reaches the branch first, it reapplies the edit
+to the new tip, at most five attempts in total.
+
+No job depends on it, so its failure marks the CI run red without blocking the
+production deploy. A successful job means the commit was pushed, not that the trial
+is healthy: check Flux for that. Flux does not roll back; revert the commit in
+`vps-gitops`. The trial has none of the snapshot or automatic rollback behavior of
+the production gate, and re-running an old CI run writes that run's older digest.
+
+| GitHub environment `gitops-trial` | Kind | Purpose |
+| --- | --- | --- |
+| `GITOPS_SSH_PRIVATE_KEY` | Secret | Private half of a write deploy key registered only on `quenzvezda/vps-gitops` |
+
+Restrict the environment to the `main` branch and create it before this job first
+runs: GitHub otherwise creates a missing environment without restrictions. The
+GitHub host key is pinned in the workflow. This key is separate from Flux's
+read-only key, but it is still powerful: a deploy key cannot be limited to one path,
+and Flux applies that repository with `cluster-admin`. Anyone holding it can
+therefore control the cluster and, through privileged workloads, the VPS. To revoke
+it, delete the deploy key from `vps-gitops`.
+
 ## 5. Deployment safety
 
 A backend deployment must not mutate workbooks just because the application starts.
