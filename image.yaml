@@ -5,6 +5,6 @@ metadata:
   name: lajur-image
   namespace: lajur
 data:
-  digest: sha256:86b3e0c2b11754628104adcb08d94c67ea6e4ed21d43282f978eeee03d28d41e
-  revision: "cee6255fdfff01a3ebad7b8a05b8bbdc075cd043"
-  run: "34"
+  digest: sha256:643b336302adc6924a011c546019df26c736e4de00f3f0f7efc3fefc79582605
+  revision: "408edda19c99975dd784b26096d95a6672f6f33e"
+  run: "37"
